@@ -1,9 +1,13 @@
 package com.example.prismaphysics
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.widget.AdapterView
@@ -30,7 +34,8 @@ class MainActivity : AppCompatActivity() {
 
     private var activeCameraId: String = "cam_main"
     private var gizmoMode = GizmoMode.MOVE
-    private var isPlaying = false
+    @Volatile private var isPlaying = false
+    @Volatile private var isExporting = false
 
     private val physics = PhysicsEngine()
     private lateinit var glView: GLSurfaceView
@@ -41,33 +46,38 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
-            val col = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (c.moveToFirst() && col >= 0) c.getString(col) else "ImportedMesh"
-        } ?: "ImportedMesh"
+        try {
+            val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val col = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst() && col >= 0) c.getString(col) else "ImportedMesh"
+            } ?: "ImportedMesh"
 
-        contentResolver.openInputStream(uri)?.use { stream ->
-            val mesh = when {
-                name.endsWith(".glb", true) -> MeshGenerator.loadGlb(stream)
-                name.endsWith(".gltf", true) -> MeshGenerator.loadGltf(stream)
-                else -> MeshGenerator.loadObj(stream)
+            contentResolver.openInputStream(uri)?.use { stream ->
+                val mesh = when {
+                    name.endsWith(".glb", true) -> MeshGenerator.loadGlb(stream)
+                    name.endsWith(".gltf", true) -> MeshGenerator.loadGltf(stream)
+                    else -> MeshGenerator.loadObj(stream)
+                }
+                val obj = SceneObject(
+                    id = UUID.randomUUID().toString(),
+                    name = name,
+                    shapeType = ShapeType.CUSTOM,
+                    position = Vec3(0f, 1.5f, 0f),
+                    mesh = mesh
+                )
+                objects.add(obj)
+                selectedIds.clear()
+                selectedIds.add(obj.id)
+                refreshCameraLinkSpinner()
+                Toast.makeText(this, "Imported $name", Toast.LENGTH_SHORT).show()
             }
-            val obj = SceneObject(
-                id = UUID.randomUUID().toString(),
-                name = name,
-                shapeType = ShapeType.CUSTOM,
-                position = Vec3(0f, 1.5f, 0f),
-                mesh = mesh
-            )
-            objects.add(obj)
-            selectedIds.clear()
-            selectedIds.add(obj.id)
-            refreshCameraLinkSpinner()
-            Toast.makeText(this, "Imported $name", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            showErrorDialog("Import Failed", e)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashCatcher()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
@@ -76,13 +86,23 @@ class MainActivity : AppCompatActivity() {
 
         glView = findViewById(R.id.glSurfaceView)
         glView.setEGLContextClientVersion(3)
+        glView.setEGLConfigChooser(8, 8, 8, 8, 16, 0)
         val renderer = GLRenderer(
             getObjects = { objects },
             getGroups = { groups },
             getCameras = { cameras },
             getActiveCameraId = { activeCameraId },
             getSelectedObjectId = { selectedIds.lastOrNull() },
-            onTick = { if (isPlaying) physics.step(objects) }
+            onTick = {
+                if (isPlaying && !isExporting) {
+                    try {
+                        physics.step(objects)
+                    } catch (e: Exception) {
+                        isPlaying = false
+                        runOnUiThread { showErrorDialog("Physics Error", e) }
+                    }
+                }
+            }
         )
         glView.setRenderer(renderer)
         glView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
@@ -90,6 +110,59 @@ class MainActivity : AppCompatActivity() {
         setupControls()
         setupTouchOrbit()
         refreshCameraLinkSpinner()
+        checkPreviousCrashLog()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::glView.isInitialized) glView.onResume()
+    }
+
+    override fun onPause() {
+        if (::glView.isInitialized) glView.onPause()
+        super.onPause()
+    }
+
+    private fun installCrashCatcher() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val trace = Log.getStackTraceString(throwable)
+                File(filesDir, "last_crash.txt").writeText(trace)
+            } catch (_: Exception) {
+            }
+            prev?.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun checkPreviousCrashLog() {
+        val file = File(filesDir, "last_crash.txt")
+        if (file.exists()) {
+            val trace = file.readText()
+            file.delete()
+            AlertDialog.Builder(this)
+                .setTitle("Previous Crash Log")
+                .setMessage(trace.take(2000))
+                .setPositiveButton("Copy") { _, _ ->
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Crash", trace))
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun showErrorDialog(title: String, e: Throwable) {
+        val trace = Log.getStackTraceString(e)
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(trace.take(1500))
+            .setPositiveButton("Copy") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Error", trace))
+            }
+            .setNegativeButton("OK", null)
+            .show()
     }
 
     private fun setupControls() {
@@ -165,7 +238,7 @@ class MainActivity : AppCompatActivity() {
                 selectedObjects().forEach { obj ->
                     obj.material.type = chosen
                     val seg = if (chosen == MaterialType.CLOTH) obj.material.clothFaces else obj.material.metalVertexDensity
-                    obj.mesh = MeshGenerator.generate(obj.shapeType, seg)
+                    obj.mesh = MeshGenerator.generate(obj.shapeType, seg.coerceAtMost(10))
                 }
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -173,7 +246,8 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<SeekBar>(R.id.sbDensity).setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, prog: Int, fromUser: Boolean) {
-                val seg = (prog + 1).coerceIn(1, 16)
+                // Capped at 10 on mobile GPUs so Adreno 506 stays smooth and within 16-bit index limits
+                val seg = (prog + 1).coerceIn(1, 10)
                 selectedObjects().forEach { obj ->
                     if (obj.material.type == MaterialType.CLOTH) {
                         obj.material.clothFaces = seg
@@ -334,27 +408,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showExportDialog() {
-        val resolutions = arrayOf("1280x720 (HD)", "1920x1080 (FHD)")
+        val resolutions = arrayOf("854x480 (Fast / Low RAM)", "1280x720 (HD)")
         var resIdx = 0
 
         AlertDialog.Builder(this)
             .setTitle("Export Render (Slow-Mo ${physics.timeScale}x)")
             .setSingleChoiceItems(resolutions, 0) { _, i -> resIdx = i }
             .setPositiveButton("Render") { _, _ ->
-                val (w, h) = if (resIdx == 0) 1280 to 720 else 1920 to 1080
+                if (isExporting) return@setPositiveButton
+                isPlaying = false
+                isExporting = true
+                findViewById<Button>(R.id.btnPlay).text = "Play"
+
+                val (w, h) = if (resIdx == 0) 854 to 480 else 1280 to 720
                 val out = File(getExternalFilesDir(null), "sim_${System.currentTimeMillis()}.mp4")
+                Toast.makeText(this, "Rendering ${w}x${h}...", Toast.LENGTH_SHORT).show()
+
                 Thread {
-                    val exportRenderer = GLRenderer(
-                        getObjects = { objects },
-                        getGroups = { groups },
-                        getCameras = { cameras },
-                        getActiveCameraId = { activeCameraId },
-                        getSelectedObjectId = { null },
-                        onTick = {}
-                    )
-                    val exporter = VideoExporter(w, h, 30, 5f, physics.timeScale)
-                    exporter.export(out, physics, objects, exportRenderer)
-                    runOnUiThread { Toast.makeText(this, "Saved: ${out.name}", Toast.LENGTH_LONG).show() }
+                    try {
+                        val exportRenderer = GLRenderer(
+                            getObjects = { objects },
+                            getGroups = { groups },
+                            getCameras = { cameras },
+                            getActiveCameraId = { activeCameraId },
+                            getSelectedObjectId = { null },
+                            onTick = {}
+                        )
+                        val exporter = VideoExporter(w, h, 30, 5f, physics.timeScale)
+                        exporter.export(out, physics, objects, exportRenderer)
+                        runOnUiThread {
+                            Toast.makeText(this, "Saved: ${out.absolutePath}", Toast.LENGTH_LONG).show()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { showErrorDialog("Export Error", e) }
+                    } finally {
+                        isExporting = false
+                    }
                 }.start()
             }
             .setNegativeButton("Cancel", null)
