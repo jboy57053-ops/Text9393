@@ -15,7 +15,6 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- Top bar: Add presets, import, group, cameras, export arrow -->
     <HorizontalScrollView
         android:id="@+id/topBar"
         android:layout_width="0dp"
@@ -36,11 +35,10 @@
             <Button android:id="@+id/btnGroup" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Group" />
             <Button android:id="@+id/btnAddCam" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="+ Cam" />
             <Button android:id="@+id/btnDrawer" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Inspector" />
-            <Button android:id="@+id/btnExport" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Export ➔" />
+            <Button android:id="@+id/btnExport" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Export" />
         </LinearLayout>
     </HorizontalScrollView>
 
-    <!-- Collapsible side material/physics inspector -->
     <ScrollView
         android:id="@+id/sideDrawer"
         android:layout_width="240dp"
@@ -76,7 +74,6 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- Bottom bar: Gizmo, Play/Pause/Reset, Slow-mo, Timestep/Substeps -->
     <LinearLayout
         android:id="@+id/bottomBar"
         android:layout_width="0dp"
