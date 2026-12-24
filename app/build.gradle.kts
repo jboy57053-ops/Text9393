@@ -38,9 +38,8 @@ android {
     }
 
     sourceSets {
-        getByName("main") {
+        named("main") {
             java.srcDirs("src/main/java", "src/main/kotlin")
-            kotlin.srcDirs("src/main/java", "src/main/kotlin")
         }
     }
 }
