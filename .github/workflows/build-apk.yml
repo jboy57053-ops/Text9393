@@ -45,8 +45,17 @@ jobs:
           grep -q '^android.useAndroidX=' gradle.properties || echo 'android.useAndroidX=true' >> gradle.properties
           grep -q '^org.gradle.jvmargs=' gradle.properties || echo 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8' >> gradle.properties
 
+      - name: Debug repo files and gitignore
+        run: |
+          pwd
+          ls -la
+          ls -la app || true
+          test -f .gitignore && echo "--- root .gitignore ---" && cat .gitignore || echo "NO root .gitignore"
+          test -f app/.gitignore && echo "--- app/.gitignore ---" && cat app/.gitignore || echo "NO app/.gitignore"
+          find app/src -maxdepth 6 -type f | sort
+
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: ./gradlew clean assembleDebug --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
