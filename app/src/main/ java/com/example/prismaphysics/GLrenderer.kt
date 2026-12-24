@@ -6,10 +6,9 @@ import android.opengl.Matrix
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.nio.ShortBuffer
+import java.nio.IntBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
-import kotlin.math.sqrt
 
 class GLRenderer(
     private val getObjects: () -> List<SceneObject>,
@@ -39,9 +38,7 @@ class GLRenderer(
         out float vDiff;
         void main() {
             gl_Position = uMVP * vec4(aPos, 1.0);
-            float len = length(aNormal);
-            vec3 n = len > 0.0001 ? (aNormal / len) : vec3(0.0, 1.0, 0.0);
-            float ndotl = max(dot(n, normalize(uLightDir)), 0.30);
+            float ndotl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.25);
             vDiff = ndotl;
         }
     """.trimIndent()
@@ -60,10 +57,8 @@ class GLRenderer(
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glClearColor(0.10f, 0.11f, 0.13f, 1f)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
-        program = linkProgram(
-            compileShader(GLES30.GL_VERTEX_SHADER, vertexShaderCode),
-            compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentShaderCode)
-        )
+        program = linkProgram(compileShader(GLES30.GL_VERTEX_SHADER, vertexShaderCode),
+            compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentShaderCode))
         uMvpLoc = GLES30.glGetUniformLocation(program, "uMVP")
         uColorLoc = GLES30.glGetUniformLocation(program, "uColor")
         uLightDirLoc = GLES30.glGetUniformLocation(program, "uLightDir")
@@ -79,13 +74,12 @@ class GLRenderer(
         onTick()
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
-        if (program == 0) return
         GLES30.glUseProgram(program)
         GLES30.glUniform3f(uLightDirLoc, 0.4f, 0.8f, 0.5f)
 
-        val objects = getObjects().toList()
-        val groups = getGroups().toList()
-        val cameras = getCameras().toList()
+        val objects = getObjects()
+        val groups = getGroups()
+        val cameras = getCameras()
         val activeCam = cameras.firstOrNull { it.id == getActiveCameraId() } ?: cameras.firstOrNull()
 
         if (activeCam != null) {
@@ -154,9 +148,7 @@ class GLRenderer(
         val dir = FloatArray(4)
         Matrix.multiplyMV(dir, 0, rotMat, 0, forward, 0)
 
-        val eyeX = cam.position.x
-        val eyeY = cam.position.y
-        val eyeZ = cam.position.z
+        val eyeX = cam.position.x; val eyeY = cam.position.y; val eyeZ = cam.position.z
         Matrix.setLookAtM(
             viewMatrix, 0,
             eyeX, eyeY, eyeZ,
@@ -166,21 +158,20 @@ class GLRenderer(
     }
 
     private fun drawMesh(mesh: MeshData, color: FloatArray) {
-        if (mesh.indices.isEmpty() || mesh.currentVertices.isEmpty()) return
+        if (mesh.indices.isEmpty()) return
         GLES30.glUniformMatrix4fv(uMvpLoc, 1, false, mvpMatrix, 0)
         GLES30.glUniform4fv(uColorLoc, 1, color, 0)
 
-        val verts = mesh.currentVertices
-        val vb = floatBufferOf(verts)
-        val nb = floatBufferOf(computeFlatNormals(verts, mesh.indices))
-        val sb = shortBufferOf(mesh.indices)
+        val vb = floatBufferOf(mesh.currentVertices)
+        val nb = floatBufferOf(computeFlatNormals(mesh.currentVertices, mesh.indices))
+        val ib = intBufferOf(mesh.indices)
 
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, vb)
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 0, nb)
 
-        GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indices.size, GLES30.GL_UNSIGNED_SHORT, sb)
+        GLES30.glDrawElements(GLES30.GL_TRIANGLES, mesh.indices.size, GLES30.GL_UNSIGNED_INT, ib)
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glDisableVertexAttribArray(1)
     }
@@ -197,24 +188,18 @@ class GLRenderer(
         GLES30.glUniform4fv(uColorLoc, 1, floatArrayOf(0.15f, 1.0f, 0.45f, 1f), 0)
 
         val vb = floatBufferOf(lineVerts)
-        val nb = floatBufferOf(floatArrayOf(0f, 1f, 0f, 0f, 1f, 0f))
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, vb)
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 0, nb)
         GLES30.glDrawArrays(GLES30.GL_LINES, 0, 2)
         GLES30.glDisableVertexAttribArray(0)
-        GLES30.glDisableVertexAttribArray(1)
     }
 
     private fun drawGroundGrid() {
         val lines = ArrayList<Float>()
-        val normals = ArrayList<Float>()
         val y = -2.0f
         for (i in -10..10) {
             val f = i.toFloat()
             lines.addAll(listOf(f, y, -10f, f, y, 10f, -10f, y, f, 10f, y, f))
-            repeat(4) { normals.addAll(listOf(0f, 1f, 0f)) }
         }
         val vp = FloatArray(16)
         Matrix.multiplyMM(vp, 0, projMatrix, 0, viewMatrix, 0)
@@ -222,40 +207,21 @@ class GLRenderer(
         GLES30.glUniform4fv(uColorLoc, 1, floatArrayOf(0.32f, 0.35f, 0.40f, 1f), 0)
 
         val vb = floatBufferOf(lines.toFloatArray())
-        val nb = floatBufferOf(normals.toFloatArray())
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 0, vb)
-        GLES30.glEnableVertexAttribArray(1)
-        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 0, nb)
         GLES30.glDrawArrays(GLES30.GL_LINES, 0, lines.size / 3)
         GLES30.glDisableVertexAttribArray(0)
-        GLES30.glDisableVertexAttribArray(1)
     }
 
     private fun computeFlatNormals(verts: FloatArray, indices: IntArray): FloatArray {
         val normals = FloatArray(verts.size)
-        for (i in 0 until indices.size - 2 step 3) {
-            val i0 = indices[i] * 3
-            val i1 = indices[i + 1] * 3
-            val i2 = indices[i + 2] * 3
-            if (i0 + 2 >= verts.size || i1 + 2 >= verts.size || i2 + 2 >= verts.size) continue
-            val ux = verts[i1] - verts[i0]
-            val uy = verts[i1 + 1] - verts[i0 + 1]
-            val uz = verts[i1 + 2] - verts[i0 + 2]
-            val vx = verts[i2] - verts[i0]
-            val vy = verts[i2 + 1] - verts[i0 + 1]
-            val vz = verts[i2 + 2] - verts[i0 + 2]
-            val nx = uy * vz - uz * vy
-            val ny = uz * vx - ux * vz
-            val nz = ux * vy - uy * vx
-            val len = sqrt(nx * nx + ny * ny + nz * nz)
-            if (len > 1e-6f) {
-                val inv = 1f / len
-                for (k in intArrayOf(i0, i1, i2)) {
-                    normals[k] += nx * inv
-                    normals[k + 1] += ny * inv
-                    normals[k + 2] += nz * inv
-                }
+        for (i in indices.indices step 3) {
+            val i0 = indices[i] * 3; val i1 = indices[i + 1] * 3; val i2 = indices[i + 2] * 3
+            val ux = verts[i1] - verts[i0]; val uy = verts[i1 + 1] - verts[i0 + 1]; val uz = verts[i1 + 2] - verts[i0 + 2]
+            val vx = verts[i2] - verts[i0]; val vy = verts[i2 + 1] - verts[i0 + 1]; val vz = verts[i2 + 2] - verts[i0 + 2]
+            val nx = uy * vz - uz * vy; val ny = uz * vx - ux * vz; val nz = ux * vy - uy * vx
+            for (k in listOf(i0, i1, i2)) {
+                normals[k] += nx; normals[k + 1] += ny; normals[k + 2] += nz
             }
         }
         return normals
@@ -263,26 +229,21 @@ class GLRenderer(
 
     private fun floatBufferOf(arr: FloatArray): FloatBuffer =
         ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            put(arr)
-            position(0)
+            put(arr); position(0)
         }
 
-    private fun shortBufferOf(arr: IntArray): ShortBuffer =
-        ByteBuffer.allocateDirect(arr.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer().apply {
-            for (v in arr) put(v.toShort())
-            position(0)
+    private fun intBufferOf(arr: IntArray): IntBuffer =
+        ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer().apply {
+            put(arr); position(0)
         }
 
     private fun compileShader(type: Int, src: String): Int =
         GLES30.glCreateShader(type).also {
-            GLES30.glShaderSource(it, src)
-            GLES30.glCompileShader(it)
+            GLES30.glShaderSource(it, src); GLES30.glCompileShader(it)
         }
 
     private fun linkProgram(vs: Int, fs: Int): Int =
         GLES30.glCreateProgram().also {
-            GLES30.glAttachShader(it, vs)
-            GLES30.glAttachShader(it, fs)
-            GLES30.glLinkProgram(it)
+            GLES30.glAttachShader(it, vs); GLES30.glAttachShader(it, fs); GLES30.glLinkProgram(it)
         }
 }
