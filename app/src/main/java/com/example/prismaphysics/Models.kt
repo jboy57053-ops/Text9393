@@ -1,6 +1,6 @@
 package com.example.prismaphysics
 
-enum class ShapeType { CUBE, PYRAMID, CONE, CYLINDER, THIN_PLANE, CUSTOM }
+enum class ShapeType { CUBE, SPHERE, CYLINDER, THIN_PLANE, PYRAMID, TORUS, CONE, CUSTOM }
 enum class MaterialType { RIGID, CLOTH, METAL }
 enum class GizmoMode { MOVE, ROTATE, SCALE }
 
