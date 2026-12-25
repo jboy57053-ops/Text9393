@@ -24,7 +24,8 @@ object MeshGenerator {
             ShapeType.CONE -> createCone(seg)
             ShapeType.CYLINDER -> createCylinder(seg)
             ShapeType.THIN_PLANE -> createThinPlane(seg)
-            ShapeType.CUSTOM -> createSubdividedCube(2)
+            ShapeType.SPHERE -> createCylinder(seg)
+            ShapeType.TORUS, ShapeType.CUSTOM -> createSubdividedCube(2)
         }
     }
 
