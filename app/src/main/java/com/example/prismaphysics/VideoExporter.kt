@@ -23,7 +23,9 @@ class VideoExporter(
         outputFile: File,
         physics: PhysicsEngine,
         objects: List<SceneObject>,
-        renderer: GLRenderer
+        renderer: GLRenderer,
+        modes: Map<String, BodySimMode> = objects.associate { it.id to BodySimMode.MOTION },
+        draggedId: String? = null
     ) {
         val totalFrames = (durationSeconds * fps).toInt().coerceAtLeast(1)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
@@ -48,8 +50,7 @@ class VideoExporter(
         var muxerStarted = false
         val info = MediaCodec.BufferInfo()
 
-        val savedTimeScale = physics.timeScale
-        physics.timeScale = timeScale
+        val baseDt = (1f / fps.coerceAtLeast(1)) * timeScale
 
         try {
             for (frame in 0 until totalFrames) {
@@ -58,7 +59,7 @@ class VideoExporter(
                     if (started) muxerStarted = true
                 }
 
-                physics.step(objects)
+                physics.step(baseDt, objects, modes, draggedId)
                 renderer.onDrawFrame(null)
 
                 val ptsNs = (frame * 1_000_000_000L) / fps
@@ -68,7 +69,6 @@ class VideoExporter(
 
             drainEncoder(codec, muxer, info, true, trackIndex, muxerStarted)
         } finally {
-            physics.timeScale = savedTimeScale
             egl.release()
             codec.stop()
             codec.release()
