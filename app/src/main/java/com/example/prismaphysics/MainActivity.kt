@@ -3,6 +3,7 @@ package com.example.prismaphysics
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.opengl.GLSurfaceView
+import android.opengl.Matrix
 import android.os.Bundle
 import android.view.Gravity
 import android.view.MotionEvent
@@ -19,11 +20,14 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.util.UUID
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var rootLayout: FrameLayout
+    private var gizmoOverlay: GizmoOverlayView? = null
+    private val toolButtons = mutableMapOf<GizmoMode, Button>()
 
     private val physics = PhysicsEngine()
     private val objects = mutableListOf<SceneObject>()
@@ -41,12 +45,16 @@ class MainActivity : AppCompatActivity() {
     private var camYaw = 35f
     private var camPitch = 22f
     private var camDist = 9.5f
+    private val camTarget = Vec3(0f, 0.5f, 0f)
     private lateinit var activeCamera: CameraObject
     private val cameras = mutableListOf<CameraObject>()
 
     private var lastTouchX = 0f
     private var lastTouchY = 0f
+    private var lastPinchDist = 0f
     private var activeAxis = 0 // 0=none, 1=X, 2=Y, 3=Z
+    private var downX = 0f
+    private var downY = 0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +70,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMainMenu() {
         rootLayout.removeAllViews()
+        gizmoOverlay = null
+        toolButtons.clear()
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -168,6 +178,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showInitialMenu() {
         rootLayout.removeAllViews()
+        gizmoOverlay = null
+        toolButtons.clear()
 
         val selected = mutableListOf<ShapeType>()
         val root = FrameLayout(this).apply {
@@ -307,11 +319,14 @@ class MainActivity : AppCompatActivity() {
         initialPositions.clear()
 
         chosen.forEachIndexed { idx, type ->
+            val dir = if (idx % 2 == 0) 1f else -1f
             val obj = SceneObject(
                 id = UUID.randomUUID().toString(),
                 name = "${type.name} ${idx + 1}",
                 shapeType = type,
                 position = Vec3((idx - chosen.size / 2f) * 1.4f, 2.5f + idx * 0.4f, 0f),
+                initialSpeed = 2.0f,
+                linearVelocity = Vec3(dir * 1.5f, 0.5f, 0f),
                 mesh = MeshGenerator.generate(SimulationStorage.meshTypeFor(type), 2)
             )
             objects.add(obj)
@@ -328,6 +343,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSimulationScreen() {
         rootLayout.removeAllViews()
+        toolButtons.clear()
         lastFrameMs = System.currentTimeMillis()
 
         val glView = GLSurfaceView(this).apply {
@@ -349,8 +365,16 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
 
+        val overlay = GizmoOverlayView(this) {
+            objects.firstOrNull { it.id == selectedId }
+        }.also { gizmoOverlay = it }
+        rootLayout.addView(
+            overlay,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+
         val touchLayer = View(this).apply {
-            setOnTouchListener { _, event -> handleViewportTouch(event) }
+            setOnTouchListener { _, event -> handleViewportTouch(event, this) }
         }
         rootLayout.addView(
             touchLayer,
@@ -362,7 +386,25 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#CC181A1F"))
             setPadding(12, 18, 12, 18)
         }
-        fun addToolBtn(label: String, onClick: () -> Unit) {
+        fun addModeBtn(mode: GizmoMode, label: String) {
+            val btn = Button(this).apply {
+                text = label
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                setOnClickListener {
+                    gizmoMode = mode
+                    refreshToolButtons()
+                }
+            }
+            toolButtons[mode] = btn
+            leftBar.addView(btn)
+        }
+        addModeBtn(GizmoMode.MOVE, "Move")
+        addModeBtn(GizmoMode.ROTATE, "Rotate")
+        addModeBtn(GizmoMode.SCALE, "Scale")
+        refreshToolButtons()
+
+        fun addActionBtn(label: String, onClick: () -> Unit) {
             leftBar.addView(Button(this).apply {
                 text = label
                 textSize = 11f
@@ -371,11 +413,8 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { onClick() }
             })
         }
-        addToolBtn("Move") { gizmoMode = GizmoMode.MOVE }
-        addToolBtn("Rotate") { gizmoMode = GizmoMode.ROTATE }
-        addToolBtn("Scale") { gizmoMode = GizmoMode.SCALE }
-        addToolBtn("Copy") { duplicateSelected() }
-        addToolBtn("Grav") { showGravityDialog() }
+        addActionBtn("Copy") { duplicateSelected() }
+        addActionBtn("Grav") { showGravityDialog() }
         rootLayout.addView(
             leftBar,
             FrameLayout.LayoutParams(
@@ -450,6 +489,14 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun refreshToolButtons() {
+        for ((mode, btn) in toolButtons) {
+            btn.setBackgroundColor(
+                if (mode == gizmoMode) Color.parseColor("#2563EB") else Color.TRANSPARENT
+            )
+        }
+    }
+
     private fun tickPhysics() {
         val now = System.currentTimeMillis()
         val dt = ((now - lastFrameMs) / 1000f).coerceIn(0f, 0.05f)
@@ -463,33 +510,202 @@ class MainActivity : AppCompatActivity() {
         val radYaw = Math.toRadians(camYaw.toDouble())
         val radPitch = Math.toRadians(camPitch.toDouble())
         activeCamera.position = Vec3(
-            (camDist * cos(radPitch) * sin(radYaw)).toFloat(),
-            (camDist * sin(radPitch)).toFloat().coerceAtLeast(-1.2f),
-            (camDist * cos(radPitch) * cos(radYaw)).toFloat()
+            camTarget.x + (camDist * cos(radPitch) * sin(radYaw)).toFloat(),
+            (camTarget.y + (camDist * sin(radPitch)).toFloat()).coerceAtLeast(-1.2f),
+            camTarget.z + (camDist * cos(radPitch) * cos(radYaw)).toFloat()
         )
         activeCamera.rotation = Vec3(-camPitch, -camYaw, 0f)
+
+        runOnUiThread { updateGizmoScreenCoords() }
     }
 
-    private fun handleViewportTouch(event: MotionEvent): Boolean {
+    private fun buildViewProj(width: Int, height: Int): FloatArray {
+        val view = FloatArray(16)
+        val proj = FloatArray(16)
+        val vp = FloatArray(16)
+        Matrix.setLookAtM(
+            view, 0,
+            activeCamera.position.x, activeCamera.position.y, activeCamera.position.z,
+            camTarget.x, camTarget.y, camTarget.z,
+            0f, 1f, 0f
+        )
+        val aspect = if (height > 0) width.toFloat() / height else 1f
+        Matrix.perspectiveM(proj, 0, activeCamera.fov, aspect, 0.1f, 100f)
+        Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+        return vp
+    }
+
+    private fun projectToScreen(pos: Vec3, vp: FloatArray, width: Int, height: Int): Pair<Float, Float>? {
+        val clip = FloatArray(4)
+        Matrix.multiplyMV(clip, 0, vp, 0, floatArrayOf(pos.x, pos.y, pos.z, 1f), 0)
+        if (clip[3] <= 0.01f) return null
+        val ndcX = clip[0] / clip[3]
+        val ndcY = clip[1] / clip[3]
+        return ((ndcX * 0.5f + 0.5f) * width) to ((1f - (ndcY * 0.5f + 0.5f)) * height)
+    }
+
+    private fun updateGizmoScreenCoords() {
+        val overlay = gizmoOverlay ?: return
+        val w = overlay.width
+        val h = overlay.height
+        val selected = objects.firstOrNull { it.id == selectedId }
+        if (w == 0 || h == 0 || selected == null) {
+            overlay.setGizmo(null, null, null, null, gizmoMode, activeAxis)
+            return
+        }
+        val vp = buildViewProj(w, h)
+        val origin = projectToScreen(selected.position, vp, w, h)
+        val len = 1.25f
+        val ax = projectToScreen(Vec3(selected.position.x + len, selected.position.y, selected.position.z), vp, w, h)
+        val ay = projectToScreen(Vec3(selected.position.x, selected.position.y + len, selected.position.z), vp, w, h)
+        val az = projectToScreen(Vec3(selected.position.x, selected.position.y, selected.position.z + len), vp, w, h)
+        overlay.setGizmo(origin, ax, ay, az, gizmoMode, activeAxis)
+    }
+
+    private fun hitTestAxis(x: Float, y: Float): Int {
+        val overlay = gizmoOverlay ?: return 0
+        val axes = listOf(1 to overlay.axisX, 2 to overlay.axisY, 3 to overlay.axisZ)
+        val origin = overlay.origin ?: return 0
+        var bestAxis = 0
+        var bestDist = 72f // touch radius in px
+        for ((axisId, tip) in axes) {
+            if (tip == null) continue
+            val d = pointToSegmentDist(x, y, origin.first, origin.second, tip.first, tip.second)
+            if (d < bestDist) {
+                bestDist = d
+                bestAxis = axisId
+            }
+        }
+        return bestAxis
+    }
+
+    private fun pointToSegmentDist(
+        px: Float, py: Float,
+        x1: Float, y1: Float,
+        x2: Float, y2: Float
+    ): Float {
+        val vx = x2 - x1
+        val vy = y2 - y1
+        val lenSq = vx * vx + vy * vy
+        if (lenSq < 1e-4f) return hypot(px - x1, py - y1)
+        val t = (((px - x1) * vx + (py - y1) * vy) / lenSq).coerceIn(0f, 1f)
+        return hypot(px - (x1 + t * vx), py - (y1 + t * vy))
+    }
+
+    private fun pickObjectAt(x: Float, y: Float, width: Int, height: Int): String? {
+        val vp = buildViewProj(width, height)
+        var bestId: String? = null
+        var bestDist = 96f
+        for (obj in objects) {
+            val pt = projectToScreen(obj.position, vp, width, height) ?: continue
+            val d = hypot(x - pt.first, y - pt.second)
+            if (d < bestDist) {
+                bestDist = d
+                bestId = obj.id
+            }
+        }
+        return bestId
+    }
+
+    private fun applyGizmoDelta(obj: SceneObject, dx: Float, dy: Float) {
+        val delta = (dx - dy) * 0.015f
+        when (gizmoMode) {
+            GizmoMode.MOVE -> {
+                obj.linearVelocity = Vec3()
+                when (activeAxis) {
+                    1 -> obj.position.x += delta * 2.2f
+                    2 -> obj.position.y += -dy * 0.022f
+                    3 -> obj.position.z += delta * 2.2f
+                }
+            }
+            GizmoMode.ROTATE -> {
+                val rotDelta = (dx - dy) * 0.8f
+                when (activeAxis) {
+                    1 -> obj.rotation.x += rotDelta
+                    2 -> obj.rotation.y += rotDelta
+                    3 -> obj.rotation.z += rotDelta
+                }
+            }
+            GizmoMode.SCALE -> {
+                val scaleDelta = (dx - dy) * 0.012f
+                when (activeAxis) {
+                    1 -> obj.scale.x = (obj.scale.x + scaleDelta).coerceIn(0.25f, 4f)
+                    2 -> obj.scale.y = (obj.scale.y + scaleDelta).coerceIn(0.25f, 4f)
+                    3 -> obj.scale.z = (obj.scale.z + scaleDelta).coerceIn(0.25f, 4f)
+                }
+            }
+        }
+    }
+
+    private fun handleViewportTouch(event: MotionEvent, view: View): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastTouchX = event.x
                 lastTouchY = event.y
-                activeAxis = 0
+                downX = event.x
+                downY = event.y
+                activeAxis = hitTestAxis(event.x, event.y)
+                lastPinchDist = 0f
+                updateGizmoScreenCoords()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.pointerCount >= 2) {
+                    activeAxis = 0
+                    lastPinchDist = hypot(
+                        event.getX(1) - event.getX(0),
+                        event.getY(1) - event.getY(0)
+                    )
+                }
             }
             MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2) {
+                    val dist = hypot(
+                        event.getX(1) - event.getX(0),
+                        event.getY(1) - event.getY(0)
+                    )
+                    if (lastPinchDist > 1f) {
+                        val ratio = lastPinchDist / dist
+                        camDist = (camDist * ratio).coerceIn(3.5f, 24f)
+                    }
+                    lastPinchDist = dist
+                    return true
+                }
+
                 val dx = event.x - lastTouchX
                 val dy = event.y - lastTouchY
-                if (event.pointerCount >= 2) {
-                    camDist = (camDist + dy * 0.03f).coerceIn(3.5f, 24f)
+
+                val selected = objects.firstOrNull { it.id == selectedId }
+                if (activeAxis != 0 && selected != null) {
+                    applyGizmoDelta(selected, dx, dy)
+                    updateGizmoScreenCoords()
                 } else {
                     camYaw += dx * 0.35f
-                    camPitch = (camPitch + dy * 0.35f).coerceIn(-75f, 75f)
+                    camPitch = (camPitch - dy * 0.35f).coerceIn(-75f, 75f)
                 }
                 lastTouchX = event.x
                 lastTouchY = event.y
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> activeAxis = 0
+            MotionEvent.ACTION_UP -> {
+                val moved = hypot(event.x - downX, event.y - downY)
+                if (activeAxis == 0 && moved < 24f) {
+                    val picked = pickObjectAt(event.x, event.y, view.width, view.height)
+                    if (picked != null) {
+                        selectedId = picked
+                        updateGizmoScreenCoords()
+                    }
+                }
+                if (activeAxis != 0) {
+                    SimulationStorage.save(this, activeSimId, activeSimName, objects)
+                }
+                activeAxis = 0
+                lastPinchDist = 0f
+                updateGizmoScreenCoords()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                activeAxis = 0
+                lastPinchDist = 0f
+                updateGizmoScreenCoords()
+            }
         }
         return true
     }
@@ -510,10 +726,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resetSimulation() {
-        for (obj in objects) {
+        for ((idx, obj) in objects.withIndex()) {
             val init = initialPositions[obj.id] ?: Vec3(0f, 2.5f, 0f)
             obj.position = init.copyOf()
-            obj.linearVelocity = Vec3()
+            val dir = if (idx % 2 == 0) 1f else -1f
+            obj.linearVelocity = Vec3(dir * obj.initialSpeed.coerceAtLeast(1.5f), 0.5f, 0f)
             obj.rotation = Vec3()
         }
     }
@@ -544,5 +761,95 @@ class MainActivity : AppCompatActivity() {
         } else {
             super.onBackPressed()
         }
+    }
+}
+
+private class GizmoOverlayView(
+    context: android.content.Context,
+    private val selectedProvider: () -> SceneObject?
+) : View(context) {
+
+    var origin: Pair<Float, Float>? = null
+        private set
+    var axisX: Pair<Float, Float>? = null
+        private set
+    var axisY: Pair<Float, Float>? = null
+        private set
+    var axisZ: Pair<Float, Float>? = null
+        private set
+
+    private var mode: GizmoMode = GizmoMode.MOVE
+    private var activeAxis: Int = 0
+
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        strokeWidth = 7f
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+    private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 28f
+        fakeBoldText = true
+    }
+
+    fun setGizmo(
+        origin: Pair<Float, Float>?,
+        x: Pair<Float, Float>?,
+        y: Pair<Float, Float>?,
+        z: Pair<Float, Float>?,
+        mode: GizmoMode,
+        activeAxis: Int
+    ) {
+        this.origin = origin
+        axisX = x
+        axisY = y
+        axisZ = z
+        this.mode = mode
+        this.activeAxis = activeAxis
+        invalidate()
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val o = origin ?: return
+        val sel = selectedProvider() ?: return
+
+        drawAxis(canvas, o, axisX, 1, Color.parseColor("#EF4444"), "X")
+        drawAxis(canvas, o, axisY, 2, Color.parseColor("#22C55E"), "Y")
+        drawAxis(canvas, o, axisZ, 3, Color.parseColor("#3B82F6"), "Z")
+
+        paint.style = android.graphics.Paint.Style.FILL
+        paint.color = Color.WHITE
+        canvas.drawCircle(o.first, o.second, 10f, paint)
+
+        labelPaint.color = Color.WHITE
+        val tag = "${sel.name} [${mode.name}]"
+        canvas.drawText(tag, o.first + 16f, o.second - 16f, labelPaint)
+    }
+
+    private fun drawAxis(
+        canvas: android.graphics.Canvas,
+        o: Pair<Float, Float>,
+        tip: Pair<Float, Float>?,
+        axisId: Int,
+        color: Int,
+        letter: String
+    ) {
+        val t = tip ?: return
+        paint.style = android.graphics.Paint.Style.STROKE
+        paint.strokeWidth = if (activeAxis == axisId) 12f else 7f
+        paint.color = color
+        canvas.drawLine(o.first, o.second, t.first, t.second, paint)
+
+        paint.style = android.graphics.Paint.Style.FILL
+        when (mode) {
+            GizmoMode.MOVE -> canvas.drawCircle(t.first, t.second, 14f, paint)
+            GizmoMode.ROTATE -> canvas.drawCircle(t.first, t.second, 18f, paint.apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 5f
+            })
+            GizmoMode.SCALE -> canvas.drawRect(t.first - 12f, t.second - 12f, t.first + 12f, t.second + 12f, paint)
+        }
+        labelPaint.color = color
+        canvas.drawText(letter, t.first + 14f, t.second - 6f, labelPaint)
     }
 }
