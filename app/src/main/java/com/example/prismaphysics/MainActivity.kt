@@ -788,7 +788,7 @@ private class GizmoOverlayView(
     }
     private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 28f
-        fakeBoldText = true
+        isFakeBoldText = true
     }
 
     fun setGizmo(
